@@ -5,7 +5,7 @@ codeuri = "/Users/brad/projects/resume-extractor/resume-extractor/src"
 runtime = "python3.12"
 architecture = "x86_64"
 handler = "app.lambda_handler"
-manifest_hash = "889e6c0636e41077a660f7952882d4f1"
+manifest_hash = "469aac348eca29d4065722155a14ef1e"
 packagetype = "Zip"
 functions = ["ExtractFunction"]
 
