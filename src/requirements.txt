@@ -1,2 +1,7 @@
-requests
+# requests
+# openai>=1.0.0
+
 openai>=1.0.0
+langchain-community>=0.2.0
+pypdf>=4.0.0
+requests-toolbelt>=1.0.0

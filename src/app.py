@@ -3,6 +3,10 @@ import json
 import os
 from typing import Any, Dict
 
+import tempfile
+from requests_toolbelt.multipart import decoder as mp_decoder
+from langchain_community.document_loaders import PyPDFLoader
+
 from openai import OpenAI
 
 client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
@@ -107,6 +111,7 @@ def _json_response(status_code: int, body: Dict[str, Any]) -> Dict[str, Any]:
         "body": json.dumps(body),
     }
 
+# Parse the event body as JSON
 
 def _get_body(event: Dict[str, Any]) -> Dict[str, Any]:
     body = event.get("body") or ""
@@ -114,16 +119,81 @@ def _get_body(event: Dict[str, Any]) -> Dict[str, Any]:
         body = base64.b64decode(body).decode("utf-8")
     return json.loads(body) if body else {}
 
+def _get_raw_body_bytes(event: Dict[str, Any]) -> bytes:
+    body = event.get("body") or ""
+    if event.get("isBase64Encoded"):
+        return base64.b64decode(body)
+    return body.encode("utf-8")
+
+
+def _get_content_type(event: Dict[str, Any]) -> str:
+    headers = event.get("headers") or {}
+    # API Gateway can vary casing
+    return headers.get("content-type") or headers.get("Content-Type") or ""
+
+
+def _extract_text_from_pdf_bytes(pdf_bytes: bytes) -> str:
+    # Write to /tmp because PyPDFLoader expects a file path
+    with tempfile.NamedTemporaryFile(suffix=".pdf", dir="/tmp", delete=False) as f:
+        f.write(pdf_bytes)
+        pdf_path = f.name
+
+    loader = PyPDFLoader(pdf_path)
+    docs = loader.load()
+    # Join page contents
+    return "\n\n".join(d.page_content for d in docs).strip()
+
+
+def _parse_multipart_for_pdf(event: Dict[str, Any]) -> str:
+    content_type = _get_content_type(event)
+    raw = _get_raw_body_bytes(event)
+
+    multipart = mp_decoder.MultipartDecoder(raw, content_type)
+
+    pdf_bytes = None
+    filename = None
+
+    for part in multipart.parts:
+        cd = part.headers.get(b"Content-Disposition", b"").decode("utf-8", errors="ignore")
+        ct = part.headers.get(b"Content-Type", b"").decode("utf-8", errors="ignore")
+
+        # Expect: form field name="file"
+        if 'name="file"' in cd:
+            pdf_bytes = part.content
+            # Extract filename if present
+            if "filename=" in cd:
+                filename = cd.split("filename=")[-1].strip().strip('"')
+            # Basic content-type check (some clients omit it)
+            if ct and "pdf" not in ct.lower() and not (filename or "").lower().endswith(".pdf"):
+                raise ValueError("Uploaded file is not a PDF")
+
+    if not pdf_bytes:
+        raise ValueError('Missing multipart field "file"')
+
+    return _extract_text_from_pdf_bytes(pdf_bytes)
+
 
 def lambda_handler(event: Dict[str, Any], context) -> Dict[str, Any]:
     try:
-        payload = _get_body(event)
-    except Exception:
-        return _json_response(400, {"error": "Invalid JSON body"})
+        content_type = _get_content_type(event).lower()
 
-    resume_text = (payload.get("resume_text") or "").strip()
+        if content_type.startswith("multipart/form-data"):
+            resume_text = _parse_multipart_for_pdf(event)
+        else:
+            payload = _get_body(event)  # your existing JSON parser
+            resume_text = (payload.get("resume_text") or "").strip()
+
+    except ValueError as e:
+        return _json_response(400, {"error": str(e)})
+    except Exception:
+        return _json_response(400, {"error": "Invalid request body"})
+
     if not resume_text:
-        return _json_response(400, {"error": "resume_text is required"})
+        return _json_response(400, {"error": "No resume text extracted"})
+
+    # (optional) size guardrail
+    if len(resume_text) > 200_000:
+        resume_text = resume_text[:200_000]
 
     instructions = (
         "You extract structured information from resumes.\n"
